@@ -36,6 +36,7 @@ input[type=color]{width:44px;height:36px;border:1px solid var(--line);border-rad
 .slot i{width:44px;height:44px;border-radius:6px;background:var(--line);display:grid;place-items:center;font-style:normal;font-size:22px;color:var(--muted)}
 #stage{background:repeating-conic-gradient(var(--line) 0 25%,transparent 0 50%) 0 0/16px 16px;border-radius:10px;padding:14px;text-align:center;min-height:120px;display:flex;align-items:center;justify-content:center}
 canvas{max-width:100%;max-height:70vh;height:auto;box-shadow:0 4px 18px rgba(0,0,0,.25)}
+canvas.pan{touch-action:none;cursor:grab}
 #empty{color:var(--muted);font-size:14px}
 .hint{font-size:12.5px;color:var(--muted);margin:8px 0 0}
 [hidden]{display:none!important}
@@ -82,7 +83,7 @@ canvas{max-width:100%;max-height:70vh;height:auto;box-shadow:0 4px 18px rgba(0,0
       <input type="number" id="print" min="30" max="1000" step="1" value="150" inputmode="numeric">
       <p class="hint">Referencia para convertir los mm: 150 mm equivale a 15 cm de lado largo.</p>
     </div>
-    <p class="hint" id="storyhint" hidden>En las historias, 10 px equivalen a 1 mm. El marco rodea las fotos y las separa entre sí.</p>
+    <p class="hint" id="storyhint" hidden>En las historias, 10 px equivalen a 1 mm. Todas las fotos se recortan en formato horizontal 16:9: arrástralas sobre la vista previa para encuadrarlas. El marco rodea las fotos y las separa entre sí.</p>
     <label id="fitbox" hidden style="display:flex;gap:8px;align-items:center;margin-top:14px;color:var(--text);font-size:15px"><input type="checkbox" id="cover" checked> Mismo margen arriba, abajo y a los lados (recorta las fotos)</label>
     <label style="margin-top:14px">Color del marco</label>
     <div class="sw" id="sw"></div>
@@ -103,11 +104,11 @@ canvas{max-width:100%;max-height:70vh;height:auto;box-shadow:0 4px 18px rgba(0,0
 var $=function(i){return document.getElementById(i)};
 var MODES={
  ind:{n:1,t:'Individual',d:'El marco se añade hacia fuera desde el borde de la foto, en horizontal o vertical.',mm:10,max:100,back:'home'},
- s1:{n:1,t:'Historia · 1 foto',d:'Foto horizontal o vertical centrada en una historia. Las horizontales quedan con fondo y un marco lateral pequeño.',mm:5,max:40,back:'collage'},
- s2:{n:2,t:'Historia · 2 fotos',d:'Dos fotos horizontales, una sobre otra.',mm:5,max:40,back:'collage'},
- s3:{n:3,t:'Historia · 3 fotos',d:'Tres fotos horizontales, una sobre otra.',mm:5,max:40,back:'collage'}
+ s1:{n:1,t:'Historia · 1 foto',d:'Foto siempre en formato horizontal 16:9: si subes una vertical, arrástrala en la vista previa para elegir el encuadre. Las horizontales quedan con fondo y un marco lateral pequeño.',mm:5,max:40,back:'collage'},
+ s2:{n:2,t:'Historia · 2 fotos',d:'Dos fotos horizontales, una sobre otra. Arrastra una vertical para encuadrarla.',mm:5,max:40,back:'collage'},
+ s3:{n:3,t:'Historia · 3 fotos',d:'Tres fotos horizontales, una sobre otra. Arrastra una vertical para encuadrarla.',mm:15.5,max:40,back:'collage'}
 };
-var mode=null,imgs=[],pend=0,color='#ffffff',dlApi=null;
+var mode=null,imgs=[],pend=0,color='#ffffff',dlApi=null,rects=[];
 var cv=$('cv'),ctx=cv.getContext('2d');
 var screens=['home','collage','editor'];
 function show(id){screens.forEach(function(s){$(s).hidden=s!==id});window.scrollTo(0,0)}
@@ -123,9 +124,9 @@ function open(k){
  mode=k;var M=MODES[k];imgs=new Array(M.n).fill(null);
  $('title').textContent=M.t;$('desc').textContent=M.d;
  $('mmr').max=Math.min(60,M.max);$('mm').max=M.max;
- $('printbox').hidden=k!=='ind';$('storyhint').hidden=k==='ind';$('fitbox').hidden=k!=='s3';$('gapbox').hidden=k!=='s2';
+ $('printbox').hidden=k!=='ind';$('storyhint').hidden=k==='ind';$('fitbox').hidden=true;$('gapbox').hidden=k!=='s2';
  buildSlots();setMm(M.mm,true);setGap(5);
- var story=k!=='ind';
+ var story=k!=='ind';cv.className=story?'pan':'';
  $('empty').hidden=story;cv.hidden=!story;$('dl').disabled=true;$('msg').textContent='';
  show('editor');draw();
 }
@@ -144,7 +145,7 @@ function buildSlots(){
 $('file').onchange=function(){
  var f=this.files[0];if(!f)return;var i=pend;
  var done=function(b,w,h){
-  imgs[i]={b:b,w:w,h:h};
+  imgs[i]={b:b,w:w,h:h,ox:.5,oy:.5};
   var s=$('slot'+i);s.innerHTML='<img alt=""><span></span>';
   s.firstChild.src=URL.createObjectURL(f);
   s.lastChild.textContent=(MODES[mode].n>1?'Foto '+(i+1)+' · ':'')+(h>w?'vertical':'horizontal')+' '+w+' × '+h+' · cambiar';
@@ -189,25 +190,42 @@ function render(c,x,maxLong){
  c.width=W;c.height=H;x.fillStyle=color;x.fillRect(0,0,W,H);x.imageSmoothingQuality='high';
  var aw=W-2*m,items=[];
  for(var i=0;i<n;i++)items.push(imgs[i]||{w:3,h:2,ph:1});
- if(mode==='s3'&&$('cover').checked){
-  var sh=(H-2*m-(n-1)*m)/n;
-  items.forEach(function(t,k){var y0=m+k*(sh+m);
-   if(t.ph){x.fillStyle='rgba(128,128,128,.3)';x.fillRect(m,y0,aw,sh);x.fillStyle=color;return}
-   var sc=Math.max(aw/t.w,sh/t.h),sw2=aw/sc,sh2=sh/sc;
-   x.drawImage(t.b,(t.w-sw2)/2,(t.h-sh2)/2,sw2,sh2,m,y0,aw,sh)});
-  return;
+ rects=[];
+ function put(t,k,x0,y0,wd,ht){
+  if(t.ph){x.fillStyle='rgba(128,128,128,.3)';x.fillRect(x0,y0,wd,ht);x.fillStyle=color;return}
+  var sc=Math.max(wd/t.w,ht/t.h),sw2=wd/sc,sh2=ht/sc;
+  x.drawImage(t.b,(t.w-sw2)*t.ox,(t.h-sh2)*t.oy,sw2,sh2,x0,y0,wd,ht);
+  rects[k]={x:x0,y:y0,w:wd,h:ht,sc:sc,sw:sw2,sh:sh2};
  }
- var hs=items.map(function(t){return t.h*aw/t.w});
+ 
+ var hs=items.map(function(){return aw*9/16});
  var sum=hs.reduce(function(a,b){return a+b},0),g=mode==='s2'?Math.min(+$('gap').value*10,600):m,av=H-2*m-(n-1)*g;
  var s2=Math.min(1,av/sum),tot=sum*s2+(n-1)*g,y=(H-tot)/2;
  items.forEach(function(t,k){
   var w=aw*s2,h=hs[k]*s2,xx=(W-w)/2;
-  if(t.ph){x.fillStyle='rgba(128,128,128,.3)';x.fillRect(xx,y,w,h);x.fillStyle=color}
-  else x.drawImage(t.b,xx,y,w,h);
+  put(t,k,xx,y,w,h);
+  
   y+=h+g;
  });
 }
 function draw(){if(mode)render(cv,ctx,1400)}
+
+/* arrastrar para encuadrar */
+var drag=null;
+function pt(e){var r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*cv.width/r.width,y:(e.clientY-r.top)*cv.height/r.height}}
+cv.addEventListener('pointerdown',function(e){
+ if(mode==='ind')return;var p=pt(e);
+ for(var k=0;k<rects.length;k++){var r=rects[k];
+  if(r&&imgs[k]&&p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h){drag={k:k,px:p.x,py:p.y};cv.setPointerCapture(e.pointerId);return}}
+});
+cv.addEventListener('pointermove',function(e){
+ if(!drag)return;var p=pt(e),t=imgs[drag.k],r=rects[drag.k];
+ var rx=t.w-r.sw,ry=t.h-r.sh;
+ if(ry>0.5)t.oy=Math.max(0,Math.min(1,t.oy-(p.y-drag.py)/r.sc/ry));
+ if(rx>0.5)t.ox=Math.max(0,Math.min(1,t.ox-(p.x-drag.px)/r.sc/rx));
+ drag.px=p.x;drag.py=p.y;draw();
+});
+['pointerup','pointercancel'].forEach(function(n){cv.addEventListener(n,function(){drag=null})});
 
 /* descarga JPEG */
 $('dl').onclick=async function(){
