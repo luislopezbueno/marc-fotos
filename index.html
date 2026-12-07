@@ -50,6 +50,7 @@ canvas.pan{touch-action:none;cursor:grab}
   <p class="sub">Elige qué quieres hacer con tus fotos.</p>
   <button class="btn big" data-go="ind">Individual<small>Una foto con marco</small></button>
   <button class="btn big" data-go="collage">Collage<small>Historias de Instagram con 1, 2 o 3 fotos</small></button>
+  <p class="hint" style="text-align:center">Versión 5</p>
 </section>
 
 <section id="collage" hidden>
@@ -68,6 +69,7 @@ canvas.pan{touch-action:none;cursor:grab}
 
   <div class="card">
     <div id="slots"></div>
+    <div id="zoombox" hidden><label for="zoom">Zoom<span id="zn"></span>: <b id="zv">1.0</b>×</label><input type="range" id="zoom" min="1" max="4" step="0.05" value="1"><p class="hint">Arrastra la foto sobre la vista previa para encuadrarla. Pellizca con dos dedos para ampliar.</p></div>
     <input type="file" id="file" accept="image/*" hidden>
   </div>
 
@@ -108,7 +110,7 @@ var MODES={
  s2:{n:2,t:'Historia · 2 fotos',d:'Dos fotos horizontales, una sobre otra. Arrastra una vertical para encuadrarla.',mm:5,max:40,back:'collage'},
  s3:{n:3,t:'Historia · 3 fotos',d:'Tres fotos horizontales, una sobre otra. Arrastra una vertical para encuadrarla.',mm:15.5,max:40,back:'collage'}
 };
-var mode=null,imgs=[],pend=0,color='#ffffff',dlApi=null,rects=[];
+var mode=null,imgs=[],pend=0,color='#ffffff',dlApi=null,rects=[],sel=0;
 var cv=$('cv'),ctx=cv.getContext('2d');
 var screens=['home','collage','editor'];
 function show(id){screens.forEach(function(s){$(s).hidden=s!==id});window.scrollTo(0,0)}
@@ -126,7 +128,7 @@ function open(k){
  $('mmr').max=Math.min(60,M.max);$('mm').max=M.max;
  $('printbox').hidden=k!=='ind';$('storyhint').hidden=k==='ind';$('fitbox').hidden=true;$('gapbox').hidden=k!=='s2';
  buildSlots();setMm(M.mm,true);setGap(5);
- var story=k!=='ind';cv.className=story?'pan':'';
+ var story=k!=='ind';cv.className=story?'pan':'';$('zoombox').hidden=!story;sel=0;syncZoom();
  $('empty').hidden=story;cv.hidden=!story;$('dl').disabled=true;$('msg').textContent='';
  show('editor');draw();
 }
@@ -145,7 +147,7 @@ function buildSlots(){
 $('file').onchange=function(){
  var f=this.files[0];if(!f)return;var i=pend;
  var done=function(b,w,h){
-  imgs[i]={b:b,w:w,h:h,ox:.5,oy:.5};
+  imgs[i]={b:b,w:w,h:h,ox:.5,oy:.5,z:1};sel=i;syncZoom();
   var s=$('slot'+i);s.innerHTML='<img alt=""><span></span>';
   s.firstChild.src=URL.createObjectURL(f);
   s.lastChild.textContent=(MODES[mode].n>1?'Foto '+(i+1)+' · ':'')+(h>w?'vertical':'horizontal')+' '+w+' × '+h+' · cambiar';
@@ -193,7 +195,7 @@ function render(c,x,maxLong){
  rects=[];
  function put(t,k,x0,y0,wd,ht){
   if(t.ph){x.fillStyle='rgba(128,128,128,.3)';x.fillRect(x0,y0,wd,ht);x.fillStyle=color;return}
-  var sc=Math.max(wd/t.w,ht/t.h),sw2=wd/sc,sh2=ht/sc;
+  var sc=Math.max(wd/t.w,ht/t.h)*t.z,sw2=wd/sc,sh2=ht/sc;
   x.drawImage(t.b,(t.w-sw2)*t.ox,(t.h-sh2)*t.oy,sw2,sh2,x0,y0,wd,ht);
   rects[k]={x:x0,y:y0,w:wd,h:ht,sc:sc,sw:sw2,sh:sh2};
  }
@@ -211,21 +213,31 @@ function render(c,x,maxLong){
 function draw(){if(mode)render(cv,ctx,1400)}
 
 /* arrastrar para encuadrar */
-var drag=null;
+var drag=null,pinch=null,ptrs={};
 function pt(e){var r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*cv.width/r.width,y:(e.clientY-r.top)*cv.height/r.height}}
+function hit(p){for(var k=0;k<rects.length;k++){var r=rects[k];if(r&&imgs[k]&&p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h)return k}return -1}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function syncZoom(){var t=imgs[sel],z=t?t.z:1;$('zoom').value=z;$('zv').textContent=z.toFixed(1);$('zn').textContent=mode&&MODES[mode].n>1?' (foto '+(sel+1)+')':''}
+$('zoom').oninput=function(){var t=imgs[sel];if(!t)return;t.z=+this.value;$('zv').textContent=t.z.toFixed(1);draw()};
 cv.addEventListener('pointerdown',function(e){
- if(mode==='ind')return;var p=pt(e);
- for(var k=0;k<rects.length;k++){var r=rects[k];
-  if(r&&imgs[k]&&p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h){drag={k:k,px:p.x,py:p.y};cv.setPointerCapture(e.pointerId);return}}
+ if(mode==='ind')return;var p=pt(e),ids=Object.keys(ptrs);
+ if(!ids.length){var k=hit(p);if(k<0)return;sel=k;syncZoom();drag={k:k,px:p.x,py:p.y};pinch=null}
+ else if(drag&&ids.length===1){pinch={d:dist(ptrs[ids[0]],p)||1,z:imgs[drag.k].z}}
+ else return;
+ ptrs[e.pointerId]=p;cv.setPointerCapture(e.pointerId);
 });
 cv.addEventListener('pointermove',function(e){
- if(!drag)return;var p=pt(e),t=imgs[drag.k],r=rects[drag.k];
+ if(!drag||!ptrs[e.pointerId])return;var p=pt(e),t=imgs[drag.k],r=rects[drag.k],ids=Object.keys(ptrs);
+ ptrs[e.pointerId]=p;
+ if(pinch&&ids.length===2){t.z=Math.max(1,Math.min(4,pinch.z*dist(ptrs[ids[0]],ptrs[ids[1]])/pinch.d));syncZoom();draw();return}
+ if(ids.length>1)return;
  var rx=t.w-r.sw,ry=t.h-r.sh;
  if(ry>0.5)t.oy=Math.max(0,Math.min(1,t.oy-(p.y-drag.py)/r.sc/ry));
  if(rx>0.5)t.ox=Math.max(0,Math.min(1,t.ox-(p.x-drag.px)/r.sc/rx));
  drag.px=p.x;drag.py=p.y;draw();
 });
-['pointerup','pointercancel'].forEach(function(n){cv.addEventListener(n,function(){drag=null})});
+function up(e){delete ptrs[e.pointerId];var ids=Object.keys(ptrs);pinch=null;if(!ids.length)drag=null;else if(drag){var q=ptrs[ids[0]];drag.px=q.x;drag.py=q.y}}
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
 
 /* descarga JPEG */
 $('dl').onclick=async function(){
